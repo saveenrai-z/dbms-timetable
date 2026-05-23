@@ -124,8 +124,10 @@ public class TimetableGenerator {
         String teacherId = subject.getTeacherId();
         String classId = subject.getClassId();
 
-        // Try every combination of Timeslots and Rooms
-        for (Timeslot slot : timeslots) {
+        // Try every combination of Timeslots and Rooms, using dynamic ranking to minimize faculty gaps
+        List<Timeslot> rankedSlots = getRankedTimeslots(teacherId);
+
+        for (Timeslot slot : rankedSlots) {
             // Rule 1: Lunch Break Constraint
             if (slot.isLunchBreak()) {
                 continue; // Skip lunch breaks for everyone
@@ -153,7 +155,16 @@ public class TimetableGenerator {
                 continue;
             }
 
-            // Rule 8: Subject Time Diversity (Bypassed to allow standard academic schedules)
+            // Rule 8: Subject Time Diversity
+            // Prevent subjects from always being scheduled at the exact same time every day
+            int maxAllowedSameTime = 1;
+            String subNameLower = subject.getSubName() != null ? subject.getSubName().toLowerCase() : "";
+            if (subNameLower.contains("lab") || subNameLower.contains("project") || subject.getHours() > 4) {
+                maxAllowedSameTime = 2; // Allow labs to occur at the same time block (e.g. 2 consecutive hours)
+            }
+            if (isSubjectScheduledAtTime(classId, subject.getSubId(), slot.getTime(), maxAllowedSameTime)) {
+                continue;
+            }
 
             for (Room room : rooms) {
                 String roomId = room.getRoomId();
@@ -441,5 +452,52 @@ public class TimetableGenerator {
 
     private boolean validateClassSchedule(String classId) {
         return true;
+    }
+
+    private List<Timeslot> getRankedTimeslots(String teacherId) {
+        List<Timeslot> available = new ArrayList<>(timeslots);
+        Collections.shuffle(available); // Randomize to ensure shuffling
+
+        // Sort by penalty
+        available.sort(Comparator.comparingInt(slot -> calculateFacultyGapPenalty(teacherId, slot)));
+        return available;
+    }
+
+    private int calculateFacultyGapPenalty(String teacherId, Timeslot targetSlot) {
+        Map<String, TimetableEntry> schedule = teacherSchedule.get(teacherId);
+        if (schedule == null || schedule.isEmpty()) return 0;
+
+        List<Timeslot> daySlots = new ArrayList<>();
+        for (String slotId : schedule.keySet()) {
+            Timeslot s = findTimeslotById(slotId);
+            if (s != null && s.getDay().equalsIgnoreCase(targetSlot.getDay())) {
+                daySlots.add(s);
+            }
+        }
+        
+        if (daySlots.isEmpty()) {
+            // Teacher has no classes on this day yet. 
+            // Slight penalty to encourage grouping classes on days where they already work.
+            return 5; 
+        }
+
+        int targetIndex = getPeriodIndex(targetSlot.getTime());
+        if (targetIndex < 0) return 100; // invalid slot
+        
+        int minDistance = Integer.MAX_VALUE;
+        for (Timeslot s : daySlots) {
+            int existingIndex = getPeriodIndex(s.getTime());
+            if (existingIndex >= 0) {
+                int dist = Math.abs(targetIndex - existingIndex);
+                if (dist < minDistance) {
+                    minDistance = dist;
+                }
+            }
+        }
+
+        // If distance is 1, it's contiguous (no gap). Penalty = 0
+        if (minDistance == 1) return 0;
+        // If distance is > 1, there's a gap. Penalty = distance * 10
+        return minDistance * 10;
     }
 }
